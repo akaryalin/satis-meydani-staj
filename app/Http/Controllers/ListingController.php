@@ -8,13 +8,15 @@ use App\Models\Listing;
 use App\Models\ListingImage; 
 use App\Models\Brand;
 use App\Models\BrandModel;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Str;
-use Illuminate\Support\Facades\Storage; 
+use App\Models\User;
 use App\Models\Favorite;
+use App\Models\Report;
 use App\Notifications\ListingSoldNotification; 
 use App\Notifications\PriceDropNotification;
-use App\Models\User;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage; 
+use Illuminate\Support\Str;
 
 class ListingController extends Controller
 {
@@ -71,7 +73,7 @@ class ListingController extends Controller
             if (is_numeric($kelime) && $kelime > 100000) {
                 $arananId = $kelime - 100000;
                 $bulunanIlan = Listing::where('id', $arananId)->where('status', 'active')->first();
-                if ($bulunanIlan) {
+                if ($bulunanIlan instanceof Listing) {
                     return redirect()->route('listings.show', $bulunanIlan->slug);
                 }
             }
@@ -84,8 +86,8 @@ class ListingController extends Controller
         if ($request->filled('category')) {
             $kategoriSlug = $request->category;
             $secilenKategori = Category::where('slug', $kategoriSlug)->with('parent', 'subcategories')->first();
-            if ($secilenKategori) {
-                $categoryFeatures = \Illuminate\Support\Facades\DB::table('features')
+            if ($secilenKategori instanceof Category) {
+                $categoryFeatures = DB::table('features')
                                     ->where('category_id', $secilenKategori->id)
                                     ->where('is_filterable', true)
                                     ->get();
@@ -104,7 +106,7 @@ class ListingController extends Controller
 
         if ($request->filled('brand')) {
             $secilenMarka = Brand::where('name', $request->brand)->first();
-            if ($secilenMarka) {
+            if ($secilenMarka instanceof Brand) {
                 $sidebarModels = BrandModel::where('brand_id', $secilenMarka->id)
                                     ->whereNull('parent_id')
                                     ->orderBy('name')
@@ -116,7 +118,7 @@ class ListingController extends Controller
 
         if ($request->filled('model')) {
             $secilenMarka = Brand::where('name', $request->brand)->first();
-            if ($secilenMarka) {
+            if ($secilenMarka instanceof Brand) {
                 $anaModeller = BrandModel::where('brand_id', $secilenMarka->id)
                                     ->where('name', $request->model)
                                     ->whereNull('parent_id')
@@ -164,7 +166,6 @@ class ListingController extends Controller
             }
         }
 
-        // 🚀 SAYFALAMA BURADA (Her sayfada 30 ilan gösterilir)
         $listings = $query->orderByDesc('is_showcase')->latest()->paginate(30);
         return view('welcome', compact('listings', 'categories', 'sidebarBrands', 'sidebarModels', 'secilenKategori', 'sidebarPaketler', 'categoryFeatures'));
     }
@@ -173,7 +174,7 @@ class ListingController extends Controller
     {
         $user = Auth::user();
 
-        if ($user instanceof \App\Models\User && !$this->checkListingLimit($user)) {
+        if ($user instanceof User && !$this->checkListingLimit($user)) {
             if ($user->account_type === 'individual') {
                 return redirect()->route('packages.index')->with('error', 'Bireysel hesaplar için 3 ilan limitini doldurdunuz. Daha fazla ilan vermek için kurumsal mağazaya geçiş yapın.');
             } else {
@@ -189,7 +190,7 @@ class ListingController extends Controller
     {
         $user = Auth::user();
 
-        if ($user instanceof \App\Models\User && !$this->checkListingLimit($user)) {
+        if ($user instanceof User && !$this->checkListingLimit($user)) {
             return redirect()->route('packages.index')->with('error', 'İlan ekleme limitiniz dolmuştur.');
         }
 
@@ -207,8 +208,7 @@ class ListingController extends Controller
 
         $finalLocation = $request->location;
 
-        // 🚀 KESİN HATA ÇÖZÜMÜ: instanceof ile nesnenin varlığını IDE'ye kanıtlıyoruz
-        if ($user instanceof \App\Models\User) {
+        if ($user instanceof User) {
             $boss = $user->getBoss();
             if ($user->isEmployee() && $boss && $boss->city) {
                 $finalLocation = $boss->city;
@@ -216,7 +216,7 @@ class ListingController extends Controller
         }
 
         $listing = Listing::create([
-            'user_id'     => $user->id ?? 0,
+            'user_id'     => Auth::id() ?? 0,
             'category_id' => $request->category_id,
             'title'       => $request->title,
             'slug'        => Str::slug($request->title) . '-' . Str::random(5), 
@@ -242,7 +242,7 @@ class ListingController extends Controller
                 }
             }
             if (!empty($featuresData)) {
-                \Illuminate\Support\Facades\DB::table('listing_features')->insert($featuresData);
+                DB::table('listing_features')->insert($featuresData);
             }
         }
 
@@ -267,17 +267,21 @@ class ListingController extends Controller
 
     public function show(string $identifier)
     {
-        $listing = \App\Models\Listing::where('slug', $identifier)
-                                      ->orWhere('id', $identifier)
-                                      ->firstOrFail();
+        $listing = Listing::where('slug', $identifier)
+                          ->orWhere('id', $identifier)
+                          ->first();
 
-        $listingFeatures = \Illuminate\Support\Facades\DB::table('listing_features')
+        if (!$listing instanceof Listing) {
+            abort(404, 'İlan bulunamadı.');
+        }
+
+        $listingFeatures = DB::table('listing_features')
             ->join('features', 'listing_features.feature_id', '=', 'features.id')
             ->where('listing_features.listing_id', $listing->id)
             ->select('features.name', 'listing_features.value')
             ->get();
 
-        $similarListings = \App\Models\Listing::where('category_id', $listing->category_id)
+        $similarListings = Listing::where('category_id', $listing->category_id)
                             ->where('id', '!=', $listing->id) 
                             ->where('status', 'active')       
                             ->inRandomOrder()                
@@ -302,7 +306,7 @@ class ListingController extends Controller
         $user = Auth::user();
         $userIds = [];
 
-        if ($user instanceof \App\Models\User) {
+        if ($user instanceof User) {
             $userIds = [$user->id];
             if ($user->isCorporate()) {
                 $employeeIds = $user->employees()->pluck('id')->toArray();
@@ -321,17 +325,24 @@ class ListingController extends Controller
 
     public function destroy(int $id)
     {
-        $listing = Listing::findOrFail($id);
+        $listing = Listing::find($id);
+        if (!$listing instanceof Listing) abort(404, 'İlan bulunamadı.');
+        
         $this->checkListingAccess($listing); 
 
-        if ($listing->image) { Storage::disk('public')->delete($listing->image); }
+        if ($listing->image) { 
+            Storage::disk('public')->delete($listing->image); 
+        }
         $listing->delete();
+        
         return redirect()->back()->with('success', 'İlanınız başarıyla silindi.');
     }
 
     public function edit(int $id)
     {
-        $listing = Listing::findOrFail($id);
+        $listing = Listing::find($id);
+        if (!$listing instanceof Listing) abort(404, 'İlan bulunamadı.');
+        
         $this->checkListingAccess($listing); 
         
         $categories = Category::whereNull('parent_id')->with('subcategories')->get();
@@ -340,7 +351,9 @@ class ListingController extends Controller
 
     public function update(Request $request, int $id)
     {
-        $listing = Listing::findOrFail($id);
+        $listing = Listing::find($id);
+        if (!$listing instanceof Listing) abort(404, 'İlan bulunamadı.');
+
         $this->checkListingAccess($listing); 
 
         $request->validate([
@@ -373,8 +386,7 @@ class ListingController extends Controller
         $user = Auth::user();
         $finalLocation = $request->location;
 
-        // 🚀 KESİN HATA ÇÖZÜMÜ
-        if ($user instanceof \App\Models\User) {
+        if ($user instanceof User) {
             $boss = $user->getBoss();
             if ($user->isEmployee() && $boss && $boss->city) {
                 $finalLocation = $boss->city;
@@ -383,7 +395,7 @@ class ListingController extends Controller
 
         $listing->update([
             'title'       => $request->title,
-            'category_id' => $request->has('category_id') ? $request->category_id : $listing->category_id,
+            'category_id' => $request->category_id ?? $listing->category_id,
             'description' => $request->description,
             'price'       => $request->price,
             'location'    => $finalLocation, 
@@ -392,7 +404,7 @@ class ListingController extends Controller
         ]); 
 
         if ($request->has('features') && is_array($request->features)) {
-            \Illuminate\Support\Facades\DB::table('listing_features')->where('listing_id', $listing->id)->delete();
+            DB::table('listing_features')->where('listing_id', $listing->id)->delete();
             
             $featuresData = [];
             foreach ($request->features as $featureId => $value) {
@@ -407,16 +419,16 @@ class ListingController extends Controller
                 }
             }
             if (!empty($featuresData)) {
-                \Illuminate\Support\Facades\DB::table('listing_features')->insert($featuresData);
+                DB::table('listing_features')->insert($featuresData);
             }
         }
 
         if ($request->price < $eskiFiyat) {
-            $favorileyenler = \App\Models\Favorite::where('listing_id', $listing->id)->get();
+            $favorileyenler = Favorite::where('listing_id', $listing->id)->get();
             foreach ($favorileyenler as $favori) {
                 if ($favori->user_id !== Auth::id()) {
                     $favoriKullanicisi = User::find($favori->user_id);
-                    if ($favoriKullanicisi) {
+                    if ($favoriKullanicisi instanceof User) {
                         $favoriKullanicisi->notify(new PriceDropNotification($listing, $eskiFiyat, $request->price));
                     }
                 }
@@ -448,7 +460,7 @@ class ListingController extends Controller
         $user = Auth::user();
         $userIds = [];
 
-        if ($user instanceof \App\Models\User) {
+        if ($user instanceof User) {
             $userIds = [$user->id];
             if ($user->isCorporate()) {
                 $employeeIds = $user->employees()->pluck('id')->toArray();
@@ -462,7 +474,9 @@ class ListingController extends Controller
 
     public function toggleStatus(int $id)
     {
-        $listing = Listing::findOrFail($id);
+        $listing = Listing::find($id);
+        if (!$listing instanceof Listing) abort(404, 'İlan bulunamadı.');
+
         $this->checkListingAccess($listing); 
 
         $listing->status = $listing->status === 'active' ? 'sold' : 'active';
@@ -472,7 +486,9 @@ class ListingController extends Controller
 
     public function markAsSold(int $id)
     {
-        $listing = Listing::findOrFail($id);
+        $listing = Listing::find($id);
+        if (!$listing instanceof Listing) abort(404, 'İlan bulunamadı.');
+
         $this->checkListingAccess($listing); 
 
         $listing->status = 'sold';
@@ -481,7 +497,7 @@ class ListingController extends Controller
         $favorileyenler = Favorite::where('listing_id', $listing->id)->get();
         foreach ($favorileyenler as $favori) {
             $favoriKullanicisi = User::find($favori->user_id);
-            if ($favoriKullanicisi) {
+            if ($favoriKullanicisi instanceof User) {
                 $favoriKullanicisi->notify(new ListingSoldNotification($listing));
             }
         }
@@ -491,14 +507,21 @@ class ListingController extends Controller
 
     public function deleteImage(int $imageId)
     {
-        $image = ListingImage::findOrFail($imageId);
+        $image = ListingImage::find($imageId);
+        if (!$image instanceof ListingImage) {
+            return response()->json(['success' => false, 'message' => 'Resim bulunamadı.']);
+        }
+
         $listing = $image->listing;
+        if (!$listing instanceof Listing) {
+            return response()->json(['success' => false, 'message' => 'İlan bulunamadı.']);
+        }
 
         $isOwner = $listing->user_id === Auth::id();
         
         $isParent = false;
         $listingOwner = User::find($listing->user_id);
-        if ($listingOwner && $listingOwner->parent_id === Auth::id()) {
+        if ($listingOwner instanceof User && $listingOwner->parent_id === Auth::id()) {
             $isParent = true;
         }
 
@@ -514,31 +537,31 @@ class ListingController extends Controller
     
     public function activeCount()
     {
-        $count = \App\Models\Listing::where('status', 'active')->count();
+        $count = Listing::where('status', 'active')->count();
         return response()->json(['count' => $count]);
     }
     
     public function getFeatures(int $categoryId)
     {
-        $features = \Illuminate\Support\Facades\DB::table('features')->where('category_id', $categoryId)->get();
+        $features = DB::table('features')->where('category_id', $categoryId)->get();
         return response()->json($features);
     }
     
     public function getBrands(int $categoryId)
     {
-        $category = \App\Models\Category::find($categoryId);
-        if (!$category) {
+        $category = Category::find($categoryId);
+        if (!$category instanceof Category) {
             return response()->json([]);
         }
 
-        $categoryIds = \App\Models\Category::where('parent_id', $category->id)->pluck('id')->toArray();
+        $categoryIds = Category::where('parent_id', $category->id)->pluck('id')->toArray();
         $categoryIds[] = $category->id;
         
         if ($category->parent_id) {
             $categoryIds[] = $category->parent_id;
         }
 
-        $brands = \Illuminate\Support\Facades\DB::table('brands')
+        $brands = DB::table('brands')
             ->join('brand_category', 'brands.id', '=', 'brand_category.brand_id')
             ->whereIn('brand_category.category_id', $categoryIds)
             ->select('brands.*')
@@ -552,7 +575,7 @@ class ListingController extends Controller
 
     public function getModels(int $brandId)
     {
-        $models = \Illuminate\Support\Facades\DB::table('brand_models')
+        $models = DB::table('brand_models')
             ->where('brand_id', $brandId)
             ->whereNull('parent_id')
             ->orderBy('name')
@@ -565,19 +588,19 @@ class ListingController extends Controller
 
     public function getSubModels(int $parentId)
     {
-        $parentModel = \Illuminate\Support\Facades\DB::table('brand_models')->where('id', $parentId)->first();
+        $parentModel = DB::table('brand_models')->where('id', $parentId)->first();
         
         if (!$parentModel) {
             return response()->json([]);
         }
 
-        $allParentIds = \Illuminate\Support\Facades\DB::table('brand_models')
+        $allParentIds = DB::table('brand_models')
             ->where('name', $parentModel->name)
             ->where('brand_id', $parentModel->brand_id)
             ->whereNull('parent_id')
             ->pluck('id');
 
-        $subModels = \Illuminate\Support\Facades\DB::table('brand_models')
+        $subModels = DB::table('brand_models')
             ->whereIn('parent_id', $allParentIds) 
             ->orderBy('name')
             ->get()
@@ -589,7 +612,9 @@ class ListingController extends Controller
     
     public function makeShowcase(int $id)
     {
-        $listing = Listing::findOrFail($id);
+        $listing = Listing::find($id);
+        if (!$listing instanceof Listing) abort(404, 'İlan bulunamadı.');
+
         $this->checkListingAccess($listing); 
 
         $listing->is_showcase = true;
@@ -601,22 +626,24 @@ class ListingController extends Controller
 
     public function report(\Illuminate\Http\Request $request, int $id)
     {
-        $listing = \App\Models\Listing::findOrFail($id);
-        $userId = \Illuminate\Support\Facades\Auth::id();
+        $listing = Listing::find($id);
+        if (!$listing instanceof Listing) abort(404, 'İlan bulunamadı.');
 
-        $zatenSikayetEtti = \App\Models\Report::where('listing_id', $listing->id)
-                                              ->where('user_id', $userId)
-                                              ->exists();
+        $userId = Auth::id();
+
+        $zatenSikayetEtti = Report::where('listing_id', $listing->id)
+                                      ->where('user_id', $userId)
+                                      ->exists();
 
         if (!$zatenSikayetEtti) {
-            \App\Models\Report::create([
+            Report::create([
                 'listing_id' => $listing->id,
                 'user_id' => $userId,
                 'reason' => 'Şüpheli İlan / Genel Şikayet'
             ]);
         }
 
-        $sikayetSayisi = \App\Models\Report::where('listing_id', $listing->id)->count();
+        $sikayetSayisi = Report::where('listing_id', $listing->id)->count();
 
         if ($sikayetSayisi >= 5 && $listing->status === 'active') {
             $listing->status = 'pending';
@@ -630,7 +657,7 @@ class ListingController extends Controller
     {
         $ilanIds = explode(',', $request->query('ilanlar'));
         
-        $listings = \App\Models\Listing::whereIn('id', $ilanIds)
+        $listings = Listing::whereIn('id', $ilanIds)
                         ->where('status', 'active')
                         ->get();
 
@@ -640,11 +667,14 @@ class ListingController extends Controller
     private function checkListingAccess(Listing $listing)
     {
         $userId = Auth::id();
+        if (!$userId) abort(403, 'Bu işlem için giriş yapmalısınız.');
+        
         $isOwner = $listing->user_id === $userId;
         
         $isParent = false;
         $listingOwner = User::find($listing->user_id);
-        if ($listingOwner && $listingOwner->parent_id === $userId) {
+        
+        if ($listingOwner instanceof User && $listingOwner->parent_id === $userId) {
             $isParent = true;
         }
         
